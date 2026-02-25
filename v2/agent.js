@@ -3,6 +3,7 @@ const { z } = require("zod");
 const { onboardMerchantHandler } = require("./tools/onboarding");
 const { approveLoanHandler } = require("./tools/approveLoan");
 const { readGuidelinesHandler } = require("./tools/guidelines");
+const { rejectLoanHandler } = require("./tools/rejectLoan");
 
 // ============================================================================
 // 1. DEFINE ZOD SCHEMAS
@@ -18,6 +19,13 @@ const approveLoanSchema = z.object({
     loanAmount: z.number().describe("Loan amount requested in rupees"),
 });
 
+const rejectLoanSchema = z.object({
+    applicantName: z.string().describe("Full name of the loan applicant"),
+    loanAmount: z.number().describe("Requested loan amount"),
+    reason: z.string().describe("Detailed reason for the rejection/escalation"),
+    applicantEmail: z.string().describe("The email address of the applicant"),
+});
+
 const readGuidelinesSchema = z.object({
     processType: z.enum(["onboarding", "loan_approval"]).describe("The type of process guidelines to retrieve"),
 });
@@ -25,6 +33,26 @@ const readGuidelinesSchema = z.object({
 // ============================================================================
 // 2. DEFINE CUSTOM MCP TOOLS WITH ZOD
 // ============================================================================
+
+const rejectLoanTool = tool(
+    "reject_loan",
+    "Reject a loan and notify the manager via n8n integration",
+    rejectLoanSchema,
+    async (args) => {
+        try {
+            console.log("Tool Execution: reject_loan");
+            const result = await rejectLoanHandler(args);
+            return {
+                content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+            };
+        } catch (error) {
+            console.error("Error in reject_loan tool:", error.message);
+            return {
+                content: [{ type: "text", text: JSON.stringify({ status: "error", message: error.message }, null, 2) }],
+            };
+        }
+    }
+);
 
 const readGuidelinesTool = tool(
     "read_guidelines",
@@ -143,7 +171,7 @@ const approveLoanTool = tool(
 const emailProcessingServer = createSdkMcpServer({
     name: "email-processing",
     version: "1.0.0",
-    tools: [onboardMerchantTool, approveLoanTool, readGuidelinesTool],
+    tools: [onboardMerchantTool, approveLoanTool, readGuidelinesTool, rejectLoanTool],
 });
 
 // ============================================================================
@@ -159,8 +187,8 @@ STRATEGY:
 1. First, identify if the email relates to MERCHANT ONBOARDING or LOAN APPROVAL.
 2. ALWAYS call the 'read_guidelines' tool for the relevant process to understand the current business rules, validation steps, and limits.
 3. Follow the instructions in the retrieved guidelines EXACTLY.
-4. Only call 'onboard_merchant' or 'approve_loan' if the criteria in the guidelines are met.
-5. If the guidelines specify a limit (like a maximum loan amount) or a validation rule that isn't met, explain that to the user instead of calling the execution tool.
+4. Call the execution tools ('onboard_merchant', 'approve_loan', or 'reject_loan') ONLY as specified in those guidelines.
+5. If the guidelines mention calling a specific tool for "Manual Review" or "Rejection" (like 'reject_loan'), you MUST call that tool with the extracted data. DO NOT just reply with text; the tool call is required to trigger the next step in our workflow.
 
 Be precise and strictly follow the fetched SOPs.`;
 
@@ -192,6 +220,7 @@ ${body}
                     "mcp__email-processing__onboard_merchant",
                     "mcp__email-processing__approve_loan",
                     "mcp__email-processing__read_guidelines",
+                    "mcp__email-processing__reject_loan",
                 ],
                 permissionMode: "bypassPermissions",
                 maxTurns: 5,
